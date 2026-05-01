@@ -1,0 +1,125 @@
+name: Random Bomber
+description: Drop a bomb on a random line in the repo, identify the feature in the blast radius, and tear it out of the codebase.
+branding:
+  icon: crosshair
+  color: red
+
+inputs:
+  ignore:
+    description: 'Comma-separated glob patterns to exclude from candidates (e.g. "vendor/**,generated/**").'
+    required: false
+    default: ''
+  base:
+    description: 'Base branch the new branch should diverge from. Defaults to the repository default branch.'
+    required: false
+    default: ''
+  title-format:
+    description: 'PR title template. Use `{feature}` as a placeholder for the demolished feature name.'
+    required: false
+    default: 'remove: {feature}'
+  anthropic-api-key:
+    description: 'Anthropic API key.'
+    required: true
+  github-token:
+    description: 'Token used to create the pull request. Defaults to the workflow GITHUB_TOKEN.'
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  result:
+    description: 'Either "created" (a branch was pushed) or "skipped" (no candidate or scope too broad).'
+    value: ${{ steps.run.outputs.result }}
+  target-file:
+    description: 'Path of the file containing the seed line that triggered the run.'
+    value: ${{ steps.run.outputs.target-file }}
+  target-line:
+    description: 'Line number of the seed line that triggered the run.'
+    value: ${{ steps.run.outputs.target-line }}
+  branch:
+    description: 'Name of the pushed branch containing the feature removal.'
+    value: ${{ steps.run.outputs.branch }}
+  base-branch:
+    description: 'Name of the base branch the removal branch was based on.'
+    value: ${{ steps.run.outputs.base-branch }}
+  title:
+    description: 'Generated PR title (rendered from the title-format input).'
+    value: ${{ steps.run.outputs.title }}
+  body-path:
+    description: 'Path to a file containing the suggested PR body.'
+    value: ${{ steps.run.outputs.body-path }}
+  pr-url:
+    description: 'URL of the created pull request. Empty if result is "skipped".'
+    value: ${{ steps.pr.outputs.url }}
+  pr-number:
+    description: 'Number of the created pull request. Empty if result is "skipped".'
+    value: ${{ steps.pr.outputs.number }}
+  last-commit-date:
+    description: 'Last commit date of the file the seed line came from (YYYY-MM-DD).'
+    value: ${{ steps.run.outputs.last-commit-date }}
+  age-days:
+    description: 'Days since the file the seed line came from was last committed.'
+    value: ${{ steps.run.outputs.age-days }}
+
+runs:
+  using: 'composite'
+  steps:
+    - id: setup
+      name: Prepare scratch files and git identity
+      shell: bash
+      run: |
+        echo "results-file=$(mktemp)"            >> "$GITHUB_OUTPUT"
+        echo "body-file=$(mktemp --suffix=.md)"  >> "$GITHUB_OUTPUT"
+        git config --global user.name  "random-bomber-bot"
+        git config --global user.email "random-bomber-bot@users.noreply.github.com"
+
+    - name: Run Claude Code
+      uses: anthropics/claude-code-action@v1
+      with:
+        anthropic_api_key: ${{ inputs.anthropic-api-key }}
+        prompt: |
+          You are running as a GitHub Action. Read your playbook at
+          ${{ github.action_path }}/playbook.md and follow its instructions
+          exactly. Required environment variables (IGNORE_PATHS, BASE_BRANCH,
+          REPO_SLUG, RESULTS_FILE, PR_BODY_FILE) are already set.
+        claude_args: "--allowedTools Bash,Read,Edit,Write,Grep,Glob"
+      env:
+        IGNORE_PATHS: ${{ inputs.ignore }}
+        BASE_BRANCH:  ${{ inputs.base }}
+        TITLE_FORMAT: ${{ inputs.title-format }}
+        REPO_SLUG:    ${{ github.repository }}
+        RESULTS_FILE: ${{ steps.setup.outputs.results-file }}
+        PR_BODY_FILE: ${{ steps.setup.outputs.body-file }}
+
+    - id: run
+      name: Collect outputs
+      shell: bash
+      env:
+        RESULTS_FILE: ${{ steps.setup.outputs.results-file }}
+        PR_BODY_FILE: ${{ steps.setup.outputs.body-file }}
+      run: |
+        if [[ -s "$RESULTS_FILE" ]]; then
+          cat "$RESULTS_FILE" >> "$GITHUB_OUTPUT"
+          printf 'body-path=%s\n' "$PR_BODY_FILE" >> "$GITHUB_OUTPUT"
+        else
+          echo "result=skipped" >> "$GITHUB_OUTPUT"
+        fi
+
+    - id: pr
+      name: Create pull request
+      if: steps.run.outputs.result == 'created'
+      shell: bash
+      env:
+        GH_TOKEN:     ${{ inputs.github-token }}
+        PR_BASE:      ${{ steps.run.outputs.base-branch }}
+        PR_HEAD:      ${{ steps.run.outputs.branch }}
+        PR_TITLE:     ${{ steps.run.outputs.title }}
+        PR_BODY_PATH: ${{ steps.run.outputs.body-path }}
+      run: |
+        url=$(gh pr create \
+          --base  "$PR_BASE" \
+          --head  "$PR_HEAD" \
+          --title "$PR_TITLE" \
+          --body-file "$PR_BODY_PATH")
+        number=$(gh pr view "$url" --json number -q .number)
+        printf 'url=%s\n'    "$url"    >> "$GITHUB_OUTPUT"
+        printf 'number=%s\n' "$number" >> "$GITHUB_OUTPUT"

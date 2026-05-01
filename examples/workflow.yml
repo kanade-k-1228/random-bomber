@@ -1,0 +1,116 @@
+# Drop this file at .github/workflows/random-bomber.yml in your repository.
+#
+# Several notification samples are included below. Keep the ones you want,
+# delete the rest. For each one you keep, add the listed secrets to your
+# repository (Settings → Secrets and variables → Actions).
+
+name: Random Bomber
+
+on:
+  schedule:
+    # 09:00 JST = 00:00 UTC, weekdays (Mon-Fri).
+    - cron: "0 0 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  clean:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: bomber
+        uses: kanade-k-1228/random-bomber@v1
+        with:
+          ignore: "vendor/**,generated/**,**/*.snap"
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+
+      # --- Slack -----------------------------------------------
+      # Requires secret: SLACK_BOT_TOKEN  (Bot scope: chat:write)
+      - name: Notify Slack
+        if: steps.bomber.outputs.result == 'created'
+        uses: slackapi/slack-github-action@v1
+        with:
+          channel-id: "C0123456789"
+          slack-message: |
+            :bomb: Random Bomber dropped on a feature in ${{ github.repository }}:
+            • Blast origin: `${{ steps.bomber.outputs.target-file }}:${{ steps.bomber.outputs.target-line }}`
+            • Last commit: ${{ steps.bomber.outputs.last-commit-date }} (${{ steps.bomber.outputs.age-days }} days ago)
+            • PR: ${{ steps.bomber.outputs.pr-url }}
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+
+      # --- Microsoft Teams (Incoming Webhook) ------------------
+      # Requires secret: TEAMS_WEBHOOK_URL
+      - name: Notify Microsoft Teams
+        if: steps.bomber.outputs.result == 'created'
+        env:
+          TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
+          MSG: |
+            💣 Random Bomber dropped on a feature in ${{ github.repository }}
+            • Blast origin: ${{ steps.bomber.outputs.target-file }}:${{ steps.bomber.outputs.target-line }}
+            • Last commit: ${{ steps.bomber.outputs.last-commit-date }} (${{ steps.bomber.outputs.age-days }} days ago)
+            • PR: ${{ steps.bomber.outputs.pr-url }}
+        run: |
+          jq -nc --arg msg "$MSG" '{text: $msg}' \
+            | curl -fsS -H 'Content-Type: application/json' -d @- "$TEAMS_WEBHOOK_URL"
+
+      # --- Discord (Incoming Webhook) --------------------------
+      # Requires secret: DISCORD_WEBHOOK_URL
+      - name: Notify Discord
+        if: steps.bomber.outputs.result == 'created'
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          MSG: |
+            💣 Random Bomber dropped on a feature in ${{ github.repository }}
+            • Blast origin: `${{ steps.bomber.outputs.target-file }}:${{ steps.bomber.outputs.target-line }}`
+            • Last commit: ${{ steps.bomber.outputs.last-commit-date }} (${{ steps.bomber.outputs.age-days }} days ago)
+            • PR: ${{ steps.bomber.outputs.pr-url }}
+        run: |
+          jq -nc --arg msg "$MSG" '{content: $msg}' \
+            | curl -fsS -H 'Content-Type: application/json' -d @- "$DISCORD_WEBHOOK_URL"
+
+      # --- Email (SMTP) ----------------------------------------
+      # Requires secrets: SMTP_HOST, SMTP_USER, SMTP_PASSWORD, MAIL_TO
+      - name: Notify by email
+        if: steps.bomber.outputs.result == 'created'
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: ${{ secrets.SMTP_HOST }}
+          server_port: 465
+          secure: true
+          username: ${{ secrets.SMTP_USER }}
+          password: ${{ secrets.SMTP_PASSWORD }}
+          from: Random Bomber Bot
+          to: ${{ secrets.MAIL_TO }}
+          subject: "[Random Bomber] ${{ steps.bomber.outputs.title }}"
+          body: |
+            Random Bomber proposed a feature removal in ${{ github.repository }}.
+
+            Blast origin:    ${{ steps.bomber.outputs.target-file }}:${{ steps.bomber.outputs.target-line }}
+            Last commit:  ${{ steps.bomber.outputs.last-commit-date }} (${{ steps.bomber.outputs.age-days }} days ago)
+            PR:           ${{ steps.bomber.outputs.pr-url }}
+
+      # --- GitHub Issue ----------------------------------------
+      # Uses the workflow's GITHUB_TOKEN. Adjust labels / assignees as needed.
+      - name: Open tracking issue
+        if: steps.bomber.outputs.result == 'created'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BODY: |
+            Random Bomber proposed a feature removal.
+
+            - Blast origin: `${{ steps.bomber.outputs.target-file }}:${{ steps.bomber.outputs.target-line }}`
+            - Last commit: ${{ steps.bomber.outputs.last-commit-date }} (${{ steps.bomber.outputs.age-days }} days ago)
+            - PR: ${{ steps.bomber.outputs.pr-url }}
+        run: |
+          gh issue create \
+            --title "${{ steps.bomber.outputs.title }}" \
+            --body  "$BODY" \
+            --label "random-bomber"
